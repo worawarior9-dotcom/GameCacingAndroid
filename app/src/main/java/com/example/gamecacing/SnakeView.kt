@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Point
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
 import android.util.AttributeSet
@@ -21,8 +22,14 @@ class SnakeView @JvmOverloads constructor(
 
     enum class Direction { UP, DOWN, LEFT, RIGHT }
 
-    private val gridCols = 20
-    private val gridRows = 26
+    enum class Speed(val label: String, val baseDelayMs: Long, val minDelayMs: Long) {
+        SLOW("Lambat", 320L, 180L),
+        NORMAL("Sedang", 220L, 120L),
+        FAST("Cepat", 140L, 75L)
+    }
+
+    private val gridCols = 18
+    private val gridRows = 22
     private var cellSize = 0f
     private var boardLeft = 0f
     private var boardTop = 0f
@@ -36,30 +43,53 @@ class SnakeView @JvmOverloads constructor(
     private var isGameOver = false
     private var score = 0
     private var highScore = 0
-    private var moveDelay = 160L
+    private var currentSpeed = Speed.SLOW
+    private var moveDelay = currentSpeed.baseDelayMs
 
     private val prefs = context.getSharedPreferences("game_cacing_prefs", Context.MODE_PRIVATE)
     private val handler = Handler(Looper.getMainLooper())
 
-    private val paintBg = Paint().apply { color = Color.parseColor("#111827") }
-    private val paintBoard = Paint().apply { color = Color.parseColor("#1F2937") }
+    // Palet warna layar LCD Kalkulator klasik
+    private val colorLcdBg = Color.parseColor("#9EAD86")       // Hijau-abu LCD
+    private val colorLcdGrid = Color.parseColor("#8E9D76")     // Bayangan kotak LCD tipis
+    private val colorLcdPixel = Color.parseColor("#1E2418")    // Piksel gelap aktif
+    private val colorLcdPixelMid = Color.parseColor("#3B4730") // Badan/detail piksel
+    private val colorLcdBorder = Color.parseColor("#2A3024")   // Bingkai dalam layar
+
+    private val paintBg = Paint().apply { color = colorLcdBg }
+    private val paintBorder = Paint().apply {
+        color = colorLcdBorder
+        style = Paint.Style.STROKE
+        strokeWidth = 6f
+    }
     private val paintGrid = Paint().apply {
-        color = Color.parseColor("#283548")
+        color = colorLcdGrid
         strokeWidth = 2f
     }
-    private val paintHead = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#10B981")
+    private val paintHead = Paint().apply {
+        color = colorLcdPixel
+        style = Paint.Style.FILL
     }
-    private val paintBody = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#34D399")
+    private val paintBody = Paint().apply {
+        color = colorLcdPixelMid
+        style = Paint.Style.FILL
     }
-    private val paintFood = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#EF4444")
+    private val paintBodyBorder = Paint().apply {
+        color = colorLcdPixel
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+    }
+    private val paintFood = Paint().apply {
+        color = colorLcdPixel
+        style = Paint.Style.FILL
     }
     private val paintText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
+        color = colorLcdPixel
         textAlign = Paint.Align.CENTER
-        textSize = 52f
+        typeface = Typeface.MONOSPACE
+    }
+    private val paintOverlay = Paint().apply {
+        color = Color.parseColor("#D99EAD86") // Semi transparan senada LCD
     }
 
     var onScoreChanged: ((score: Int, highScore: Int, gameOver: Boolean) -> Unit)? = null
@@ -79,19 +109,53 @@ class SnakeView @JvmOverloads constructor(
 
     init {
         highScore = prefs.getInt("high_score", 0)
+        val savedSpeed = prefs.getString("speed_mode", Speed.SLOW.name)
+        currentSpeed = try {
+            Speed.valueOf(savedSpeed ?: Speed.SLOW.name)
+        } catch (_: Exception) {
+            Speed.SLOW
+        }
         resetGame()
+    }
+
+    fun getSpeed(): Speed = currentSpeed
+
+    fun setSpeed(speed: Speed) {
+        currentSpeed = speed
+        prefs.edit().putString("speed_mode", speed.name).apply()
+        val speedUpSteps = score / 10
+        moveDelay = (currentSpeed.baseDelayMs - (speedUpSteps * 3L)).coerceAtLeast(currentSpeed.minDelayMs)
+    }
+
+    fun getScoreHistory(): List<String> {
+        val raw = prefs.getString("score_history", "") ?: ""
+        if (raw.isBlank()) return emptyList()
+        return raw.split("|").filter { it.isNotBlank() }
+    }
+
+    fun clearScoreHistory() {
+        prefs.edit().remove("score_history").apply()
+    }
+
+    private fun saveScoreToHistory(finalScore: Int) {
+        if (finalScore <= 0) return
+        val currentList = getScoreHistory().toMutableList()
+        val entry = "Skor $finalScore (${currentSpeed.label})"
+        currentList.add(0, entry)
+        val trimmed = currentList.take(10) // Simpan 10 riwayat terakhir
+        prefs.edit().putString("score_history", trimmed.joinToString("|")).apply()
     }
 
     fun resetGame() {
         handler.removeCallbacks(gameLoop)
         snake.clear()
-        snake.add(Point(10, 12))
-        snake.add(Point(9, 12))
-        snake.add(Point(8, 12))
+        snake.add(Point(9, 10))
+        snake.add(Point(8, 10))
+        snake.add(Point(7, 10))
         direction = Direction.RIGHT
         nextDirection = Direction.RIGHT
         score = 0
-        moveDelay = 160L
+        moveDelay = currentSpeed.baseDelayMs
         isGameOver = false
         isRunning = true
         spawnFood()
@@ -150,6 +214,7 @@ class SnakeView @JvmOverloads constructor(
         ) {
             isGameOver = true
             isRunning = false
+            saveScoreToHistory(score)
             onScoreChanged?.invoke(score, highScore, true)
             return
         }
@@ -161,8 +226,8 @@ class SnakeView @JvmOverloads constructor(
                 highScore = score
                 prefs.edit().putInt("high_score", highScore).apply()
             }
-            // Percepat cacing sedikit setiap makan
-            if (moveDelay > 75L) {
+            // Percepat sedikit tiap makan, sesuai batas kecepatan pilihan
+            if (moveDelay > currentSpeed.minDelayMs) {
                 moveDelay -= 3L
             }
             spawnFood()
@@ -176,18 +241,18 @@ class SnakeView @JvmOverloads constructor(
         super.onDraw(canvas)
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paintBg)
 
-        val maxCellW = width.toFloat() / gridCols
-        val maxCellH = height.toFloat() / gridRows
+        val paddingScreen = 16f
+        val availW = width.toFloat() - (paddingScreen * 2)
+        val availH = height.toFloat() - (paddingScreen * 2)
+        val maxCellW = availW / gridCols
+        val maxCellH = availH / gridRows
         cellSize = minOf(maxCellW, maxCellH)
         val boardW = cellSize * gridCols
         val boardH = cellSize * gridRows
         boardLeft = (width - boardW) / 2f
         boardTop = (height - boardH) / 2f
 
-        // Gambar papan arena
-        canvas.drawRect(boardLeft, boardTop, boardLeft + boardW, boardTop + boardH, paintBoard)
-
-        // Gambar garis kotak tipis
+        // Garis grid tipis ala LCD
         for (i in 0..gridCols) {
             val x = boardLeft + i * cellSize
             canvas.drawLine(x, boardTop, x, boardTop + boardH, paintGrid)
@@ -197,32 +262,47 @@ class SnakeView @JvmOverloads constructor(
             canvas.drawLine(boardLeft, y, boardLeft + boardW, y, paintGrid)
         }
 
-        // Gambar makanan
-        val fx = boardLeft + food.x * cellSize + cellSize / 2f
-        val fy = boardTop + food.y * cellSize + cellSize / 2f
-        canvas.drawCircle(fx, fy, cellSize * 0.4f, paintFood)
+        // Bingkai dalam arena
+        canvas.drawRect(boardLeft, boardTop, boardLeft + boardW, boardTop + boardH, paintBorder)
 
-        // Gambar cacing
+        // Gambar makanan (model piksel LCD berbentuk belah ketupat/kotak kecil)
+        val fPad = cellSize * 0.18f
+        val fLeft = boardLeft + food.x * cellSize + fPad
+        val fTop = boardTop + food.y * cellSize + fPad
+        val fRight = boardLeft + (food.x + 1) * cellSize - fPad
+        val fBottom = boardTop + (food.y + 1) * cellSize - fPad
+        val fMidX = (fLeft + fRight) / 2f
+        val fMidY = (fTop + fBottom) / 2f
+        val pSize = cellSize * 0.14f
+        canvas.drawRect(fMidX - pSize, fTop, fMidX + pSize, fTop + pSize * 2, paintFood)
+        canvas.drawRect(fMidX - pSize, fBottom - pSize * 2, fMidX + pSize, fBottom, paintFood)
+        canvas.drawRect(fLeft, fMidY - pSize, fLeft + pSize * 2, fMidY + pSize, paintFood)
+        canvas.drawRect(fRight - pSize * 2, fMidY - pSize, fRight, fMidY + pSize, paintFood)
+
+        // Gambar cacing (kotak piksel monokrom klasik)
         val pad = cellSize * 0.08f
         snake.forEachIndexed { index, point ->
             val left = boardLeft + point.x * cellSize + pad
             val top = boardTop + point.y * cellSize + pad
             val rect = RectF(left, top, left + cellSize - 2 * pad, top + cellSize - 2 * pad)
-            canvas.drawRoundRect(
-                rect,
-                cellSize * 0.25f,
-                cellSize * 0.25f,
-                if (index == 0) paintHead else paintBody
-            )
+            if (index == 0) {
+                canvas.drawRect(rect, paintHead)
+            } else {
+                canvas.drawRect(rect, paintBody)
+                canvas.drawRect(rect, paintBodyBorder)
+            }
         }
 
-        // Pesan Game Over di tengah layar
+        // Layar Game Over ala LCD
         if (isGameOver) {
-            canvas.drawColor(Color.parseColor("#AA000000"))
-            paintText.textSize = cellSize * 1.4f
-            canvas.drawText("GAME OVER", width / 2f, height / 2f - 20f, paintText)
-            paintText.textSize = cellSize * 0.75f
-            canvas.drawText("Tekan Main Lagi", width / 2f, height / 2f + cellSize * 1.1f, paintText)
+            canvas.drawRect(boardLeft, boardTop, boardLeft + boardW, boardTop + boardH, paintOverlay)
+            paintText.textSize = cellSize * 1.35f
+            paintText.typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            canvas.drawText("GAME OVER", width / 2f, height / 2f - cellSize * 0.4f, paintText)
+            paintText.textSize = cellSize * 0.72f
+            paintText.typeface = Typeface.MONOSPACE
+            canvas.drawText("SKOR: $score", width / 2f, height / 2f + cellSize * 0.9f, paintText)
+            canvas.drawText("[ TEKAN ULANG ]", width / 2f, height / 2f + cellSize * 2.0f, paintText)
         }
     }
 
